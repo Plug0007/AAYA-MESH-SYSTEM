@@ -5,10 +5,10 @@
 #include "GatewayQueue.h"
 
 static uint16_t currentPacketID = 0;
-static uint16_t lastAckProcessed = 0;
-static bool hasProcessedAck = false;
-
 static bool waitingForAck = false;
+static bool pendingPacketReady = false;
+static MeshPacket pendingPacket = {};
+static unsigned long nextSendAttempt = 0;
 static uint16_t waitingPacketID = 0;
 static unsigned long ackTimeout = 0;
 static uint8_t retryCount = 0;
@@ -52,52 +52,60 @@ void PacketManager::begin() {
 
     Serial.println("Packet Manager Ready");
     if (RoleController::getRole() == ROLE_COLLECTOR) {
-        pinMode(ACTUATOR_PIN, OUTPUT);
-        digitalWrite(ACTUATOR_PIN, LOW);
-    }
-}
-
-void PacketManager::update() {
-    static unsigned long lastSend = 0;
-
-    if (RoleController::getRole() == ROLE_COLLECTOR) {
-        if (!waitingForAck && millis() - lastSend > 5000) {
-            MeshPacket packet = {};
-            packet.networkID = NETWORK_ID;
-            packet.packetType = PACKET_SENSOR_DATA;
-            packet.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
-            packet.packetID = currentPacketID++;
-            packet.hopCount = 0;
-            packet.maxHops = 5;
-            SensorModule::buildPayload(packet.payload, packet.payloadLength);
-
-            if (packet.payloadLength > MAX_PAYLOAD_SIZE) {
-                Serial.println("Sensor payload rejected: oversized");
-                return;
-            }
-            packet.checksum = calculateChecksum(
-                (const uint8_t*)&packet,
-                sizeof(MeshPacket) - sizeof(packet.checksum)
+        // Build one packet and retain it until the matching ACK arrives or
+        // the retry budget is exhausted. Retries reuse the same packet ID/data.
+        if (!pendingPacketReady && !waitingForAck &&
+            millis() - lastSend > 5000) {
+            pendingPacket = {};
+            pendingPacket.networkID = NETWORK_ID;
+            pendingPacket.packetType = PACKET_SENSOR_DATA;
+            pendingPacket.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
+            pendingPacket.packetID = currentPacketID++;
+            pendingPacket.hopCount = 0;
+            pendingPacket.maxHops = 5;
+            SensorModule::buildPayload(
+                pendingPacket.payload, pendingPacket.payloadLength
             );
 
-            if (LoRaManager::send((uint8_t*)&packet, sizeof(MeshPacket))) {
-                Serial.println("Packet Sent - Waiting ACK");
-                waitingForAck = true;
-                waitingPacketID = packet.packetID;
-                ackTimeout = millis();
-                retryCount = 0;
+            if (pendingPacket.payloadLength > MAX_PAYLOAD_SIZE) {
+                Serial.println("Sensor payload rejected: oversized");
+                lastSend = millis();
+                return;
             }
+
+            pendingPacket.checksum = calculateChecksum(
+                (const uint8_t*)&pendingPacket,
+                sizeof(MeshPacket) - sizeof(pendingPacket.checksum)
+            );
+            pendingPacketReady = true;
+            retryCount = 0;
+            nextSendAttempt = millis();
             lastSend = millis();
         }
 
-        if (waitingForAck && millis() - ackTimeout > ACK_TIMEOUT_MS) {
-            if (retryCount < MAX_RETRIES) {
-                Serial.println("ACK Timeout - Retrying");
-                waitingForAck = false;
-                retryCount++;
+        if (pendingPacketReady && !waitingForAck &&
+            (long)(millis() - nextSendAttempt) >= 0) {
+            if (LoRaManager::send(
+                    (uint8_t*)&pendingPacket, sizeof(MeshPacket))) {
+                Serial.print("Packet sent; attempt ");
+                Serial.println(retryCount + 1);
+                waitingForAck = true;
+                waitingPacketID = pendingPacket.packetID;
+                ackTimeout = millis();
             } else {
-                Serial.println("ACK Failed - Dropping Packet");
-                waitingForAck = false;
+                nextSendAttempt = millis() + 1000;
+            }
+        }
+
+        if (waitingForAck && millis() - ackTimeout > ACK_TIMEOUT_MS) {
+            waitingForAck = false;
+            if (retryCount < MAX_RETRIES) {
+                retryCount++;
+                nextSendAttempt = millis() + 250;
+                Serial.println("ACK timeout; retrying same packet");
+            } else {
+                Serial.println("ACK failed; dropping pending packet");
+                pendingPacketReady = false;
             }
         }
     }
@@ -123,11 +131,11 @@ void PacketManager::update() {
         if (waitingForAck &&
             received->packetType == PACKET_ACK &&
             received->packetID == waitingPacketID &&
-            (!hasProcessedAck || received->packetID != lastAckProcessed)) {
+            received->packetID == pendingPacket.packetID) {
             Serial.println("ACK Received");
-            lastAckProcessed = received->packetID;
-            hasProcessedAck = true;
             waitingForAck = false;
+            pendingPacketReady = false;
+            retryCount = 0;
         }
 
         if (received->packetType == PACKET_ACTUATOR_COMMAND) {
