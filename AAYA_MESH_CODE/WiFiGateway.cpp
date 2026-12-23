@@ -3,51 +3,53 @@
 #include <HTTPClient.h>
 #include "RoleController.h"
 
+#if __has_include("aaya_secrets.h")
+#include "aaya_secrets.h"
+#endif
 
-const char* ssid = "iQOO Neo 10";
-const char* password = "Raelyaan";
-//const char* ssid = "GNXS-5-600D66_5G";
-//const char* password = "200C86958178";
+#ifndef AAYA_WIFI_SSID
+#define AAYA_WIFI_SSID ""
+#endif
+#ifndef AAYA_WIFI_PASSWORD
+#define AAYA_WIFI_PASSWORD ""
+#endif
+#ifndef AAYA_HTTP_ENDPOINT
+#define AAYA_HTTP_ENDPOINT ""
+#endif
 
-// Test endpoint
-const char* serverUrl = "http://httpbin.org/post";
+static const char* ssid = AAYA_WIFI_SSID;
+static const char* password = AAYA_WIFI_PASSWORD;
+static const char* serverUrl = AAYA_HTTP_ENDPOINT;
 
 static unsigned long lastReconnectAttempt = 0;
 static bool isConnecting = false;
 
 #define WIFI_RETRY_INTERVAL 5000
-#define WIFI_CONNECT_TIMEOUT 15000   // 15 seconds max connect time
+#define WIFI_CONNECT_TIMEOUT 15000
 
-// ================= BEGIN =================
 void WiFiGateway::begin() {
-
-    if (RoleController::getRole() != ROLE_SINK) {
+    if (RoleController::getRole() != ROLE_SINK) return;
+    if (ssid[0] == '\0') {
+        Serial.println("WiFi credentials missing: configure aaya_secrets.h");
         return;
     }
 
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(false);
     WiFi.disconnect(true);
-
     delay(100);
 
     Serial.println("WiFi Connecting...");
     WiFi.begin(ssid, password);
-
     isConnecting = true;
     lastReconnectAttempt = millis();
 }
 
-// ================= MAINTAIN CONNECTION =================
 void WiFiGateway::maintainConnection() {
-
-    if (RoleController::getRole() != ROLE_SINK) {
-        return;
-    }
+    if (RoleController::getRole() != ROLE_SINK) return;
+    if (ssid[0] == '\0') return;
 
     wl_status_t status = WiFi.status();
-
-    // Already connected
     if (status == WL_CONNECTED) {
         if (isConnecting) {
             Serial.println("WiFi Connected");
@@ -58,7 +60,6 @@ void WiFiGateway::maintainConnection() {
         return;
     }
 
-    // If currently trying to connect, wait until timeout
     if (isConnecting) {
         if (millis() - lastReconnectAttempt > WIFI_CONNECT_TIMEOUT) {
             Serial.println("WiFi Connect Timeout");
@@ -67,36 +68,22 @@ void WiFiGateway::maintainConnection() {
         return;
     }
 
-    // Retry only every interval
     if (millis() - lastReconnectAttempt > WIFI_RETRY_INTERVAL) {
-
         Serial.println("Reconnecting WiFi...");
-
         WiFi.disconnect(true);
         delay(100);
-
         WiFi.begin(ssid, password);
-
         isConnecting = true;
         lastReconnectAttempt = millis();
     }
 }
 
-// ================= SEND DATA =================
 bool WiFiGateway::sendSensorData(float temp, float humidity) {
-
-    if (RoleController::getRole() != ROLE_SINK) {
-        return false;
-    }
-
-    if (WiFi.status() != WL_CONNECTED) {
-        Serial.println("WiFi not connected");
-        return false;
-    }
+    if (RoleController::getRole() != ROLE_SINK) return false;
+    if (WiFi.status() != WL_CONNECTED || serverUrl[0] == '\0') return false;
 
     HTTPClient http;
-
-    http.begin(serverUrl);
+    if (!http.begin(serverUrl)) return false;
     http.addHeader("Content-Type", "application/json");
 
     String payload = "{";
@@ -105,16 +92,12 @@ bool WiFiGateway::sendSensorData(float temp, float humidity) {
     payload += "}";
 
     int httpResponseCode = http.POST(payload);
-
     Serial.print("HTTP Response: ");
     Serial.println(httpResponseCode);
-
     http.end();
-
-    return (httpResponseCode == 200);
+    return httpResponseCode >= 200 && httpResponseCode < 300;
 }
 
-// ================= STATUS CHECK =================
 bool WiFiGateway::isConnected() {
     return WiFi.status() == WL_CONNECTED;
 }
