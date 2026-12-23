@@ -149,9 +149,23 @@ void PacketManager::update() {
     }
 
     if (received->packetType == PACKET_ACK) return;
-    if (isDuplicate(received->senderID, received->packetID)) return;
 
     if (received->packetType == PACKET_SENSOR_DATA) {
+        // A retransmission of an already accepted packet must be ACKed again;
+        // otherwise a lost ACK causes the sender to retry until it gives up.
+        if (isDuplicate(received->senderID, received->packetID)) {
+            MeshPacket ack = {};
+            ack.networkID = NETWORK_ID;
+            ack.packetType = PACKET_ACK;
+            ack.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
+            ack.packetID = received->packetID;
+            ack.checksum = calculateChecksum(
+                (const uint8_t*)&ack,
+                sizeof(MeshPacket) - sizeof(ack.checksum)
+            );
+            LoRaManager::send((uint8_t*)&ack, sizeof(MeshPacket));
+            return;
+        }
         if (received->payloadLength != sizeof(float) * 2) return;
 
         float temp = 0.0f, humidity = 0.0f;
