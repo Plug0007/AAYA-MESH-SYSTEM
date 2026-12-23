@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aaya-mesh-claude-mcp"
+version = "0.1.0"
+description = "Read-only local MCP integration for AAYA-MESH telemetry"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["mcp[cli]>=1.9,<2", "paho-mqtt>=2.1,<3"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8,<9"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["aaya_mesh_mcp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

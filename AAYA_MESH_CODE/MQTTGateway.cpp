@@ -5,8 +5,25 @@
 #include "NodeIdentity.h"
 #include "PacketManager.h"
 
-const char* mqttServer = "broker.hivemq.com";
-const int mqttPort = 1883;
+#if __has_include("aaya_secrets.h")
+#include "aaya_secrets.h"
+#endif
+
+#ifndef AAYA_MQTT_HOST
+#define AAYA_MQTT_HOST ""
+#endif
+#ifndef AAYA_MQTT_PORT
+#define AAYA_MQTT_PORT 1883
+#endif
+#ifndef AAYA_MQTT_USERNAME
+#define AAYA_MQTT_USERNAME ""
+#endif
+#ifndef AAYA_MQTT_PASSWORD
+#define AAYA_MQTT_PASSWORD ""
+#endif
+
+static const char* mqttServer = AAYA_MQTT_HOST;
+static const int mqttPort = AAYA_MQTT_PORT;
 
 WiFiClient espClient;
 PubSubClient client(espClient);
@@ -17,102 +34,88 @@ static unsigned long lastHeartbeat = 0;
 #define MQTT_RETRY_INTERVAL 5000
 #define HEARTBEAT_INTERVAL 10000
 
-// ===== MQTT CALLBACK =====
-void mqttCallback(char* topic, byte* payload, unsigned int length) {
-
-    String message = "";
-
-    for (unsigned int i = 0; i < length; i++) {
-        message += (char)payload[i];
-    }
-
-    Serial.print("MQTT Command Received: ");
-    Serial.println(message);
-
-    // Forward command to mesh
-    PacketManager::sendActuatorCommand(message);
+// Remote commands are deliberately disabled until broker authentication,
+// TLS and command authorization are implemented and verified.
+static void mqttCallback(char* topic, byte* payload, unsigned int length) {
+    (void)topic;
+    (void)payload;
+    (void)length;
+    Serial.println("MQTT command ignored: remote command path disabled by default");
 }
 
-// ================= BEGIN =================
 void MQTTGateway::begin() {
-
     if (RoleController::getRole() != ROLE_SINK) return;
+    if (mqttServer[0] == '\0') {
+        Serial.println("MQTT broker missing: configure aaya_secrets.h");
+        return;
+    }
 
     client.setServer(mqttServer, mqttPort);
     client.setCallback(mqttCallback);
-
     Serial.println("MQTT Gateway Initialized");
 }
 
-// ================= STATUS =================
 bool MQTTGateway::isConnected() {
-
     if (RoleController::getRole() != ROLE_SINK) return false;
     if (WiFi.status() != WL_CONNECTED) return false;
-
     return client.connected();
 }
 
-// ================= MAINTAIN CONNECTION =================
 void MQTTGateway::maintainConnection() {
-
     if (RoleController::getRole() != ROLE_SINK) return;
-    if (WiFi.status() != WL_CONNECTED) return;
+    if (WiFi.status() != WL_CONNECTED || mqttServer[0] == '\0') return;
 
     if (client.connected()) {
-
         client.loop();
-
         if (millis() - lastHeartbeat > HEARTBEAT_INTERVAL) {
-
             String nodeID = NodeIdentity::getNodeID();
             String topic = "mesh/node/" + nodeID + "/heartbeat";
-
             client.publish(topic.c_str(), "alive", false);
             lastHeartbeat = millis();
         }
-
         return;
     }
 
     if (millis() - lastReconnectAttempt > MQTT_RETRY_INTERVAL) {
-
         Serial.println("Connecting to MQTT...");
-
         String nodeID = NodeIdentity::getNodeID();
         String statusTopic = "mesh/node/" + nodeID + "/status";
-        String commandTopic = "mesh/node/" + nodeID + "/command";
 
-        if (client.connect(
-                "T3S3_Gateway",
+        bool connected = false;
+        if (AAYA_MQTT_USERNAME[0] != '\0') {
+            connected = client.connect(
+                ("AAYA_" + nodeID).c_str(),
+                AAYA_MQTT_USERNAME,
+                AAYA_MQTT_PASSWORD,
                 statusTopic.c_str(),
                 1,
                 true,
-                "offline")) {
+                "offline"
+            );
+        } else {
+            connected = client.connect(
+                ("AAYA_" + nodeID).c_str(),
+                statusTopic.c_str(),
+                1,
+                true,
+                "offline"
+            );
+        }
 
+        if (connected) {
             Serial.println("MQTT Connected");
-
             client.publish(statusTopic.c_str(), "online", true);
-
-            // Subscribe to command topic
-            client.subscribe(commandTopic.c_str());
-            Serial.println("Subscribed to command topic");
-        } 
-        else {
+        } else {
             Serial.print("MQTT Failed, rc=");
             Serial.println(client.state());
         }
-
         lastReconnectAttempt = millis();
     }
 }
 
-// ================= PUBLISH SENSOR =================
 bool MQTTGateway::publishSensor(float temp, float humidity) {
-
     if (RoleController::getRole() != ROLE_SINK) return false;
-    if (WiFi.status() != WL_CONNECTED) return false;
-    if (!client.connected()) return false;
+    if (WiFi.status() != WL_CONNECTED || !client.connected()) return false;
 
     String nodeID = NodeIdentity::getNodeID();
     String topic = "mesh/node/" + nodeID + "/sensor";
