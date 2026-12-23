@@ -45,7 +45,9 @@ bool LoRaManager::begin() {
     radio.setOutputPower(17);
     radio.setCurrentLimit(140);
 
-    radio.setCRC(false);
+    // Enable the LoRa PHY CRC for accidental transmission corruption detection.
+    // This is not cryptographic authentication or message integrity.
+    radio.setCRC(true);
     radio.explicitHeader();
 
     radio.startReceive();
