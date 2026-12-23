@@ -78,8 +78,8 @@ ESP32 --> OLED[SSD1306 OLED Display]
 |9|Gateway|Sink gateway|Bridge LoRa → Internet|
 |10|Gateway|MQTT communication|Publishes sensor data|
 |11|Cloud|JSON payload|Structured sensor data|
-|12|Hardware|LM35 sensor|Temperature sensing|
-|13|Control|Remote commands|Sink → collector commands|
+|12|Hardware|LM35 sensor|Temperature sensing; hardware calibration required|
+|13|Control|Remote commands|Experimental command handler; MQTT command subscription disabled by default|
 |14|System|Node roles|Sink and Collector modes|
 |15|System|Modular firmware|Independent system modules|
 
@@ -105,7 +105,7 @@ Payload
 {
  "node": "c4ca",
  "temperature": 25.5,
- "humidity": 60,
+ "humidity": 0,
  "timestamp": 37538
 }
 ```
