@@ -1,4 +1,5 @@
 #include "PacketManager.h"
+#include "SensorModule.h"
 #include "RoleController.h"
 #include "NodeConfig.h"
 #include "WiFiGateway.h"
@@ -33,6 +34,9 @@ void setup() {
 
     // 4️⃣ Initialize display
     DashboardDisplay::begin();
+
+    // Initialize the sensor ADC before collector packets are generated.
+    SensorModule::begin();
 
     // 5️⃣ IMPORTANT: start packet system (starts LoRa)
     PacketManager::begin();
