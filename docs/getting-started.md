@@ -41,6 +41,6 @@ See [the Python SDK guide](../sdk/python/README.md) for the MQTT subscriber exam
 
 The repository has collector/sink packet handling, but relay forwarding and
 multi-hop route management are not implemented in the inspected firmware.
-Humidity is currently a placeholder in the LM35 sensor module. Treat this as
+Humidity is currently a placeholder (reported as zero) in the LM35 sensor module.\nThe sample MQTT humidity value is therefore not a real humidity measurement. Treat this as
 an experimental telemetry platform until those capabilities are implemented
 and tested on physical nodes.
