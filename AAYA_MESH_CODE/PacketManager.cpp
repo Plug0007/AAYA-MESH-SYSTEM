@@ -11,6 +11,7 @@ static MeshPacket pendingPacket = {};
 static unsigned long nextSendAttempt = 0;
 static uint16_t waitingPacketID = 0;
 static unsigned long ackTimeout = 0;
+static unsigned long lastSend = 0;
 static uint8_t retryCount = 0;
 
 #define ACK_TIMEOUT_MS 3000
@@ -45,6 +46,21 @@ static void storePacket(uint32_t senderID, uint16_t packetID) {
     historyIndex = (historyIndex + 1) % PACKET_HISTORY_SIZE;
 }
 
+static void sendAck(uint16_t packetID) {
+    MeshPacket ack = {};
+    ack.networkID = NETWORK_ID;
+    ack.packetType = PACKET_ACK;
+    ack.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
+    ack.packetID = packetID;
+    ack.checksum = calculateChecksum(
+        (const uint8_t*)&ack,
+        sizeof(MeshPacket) - sizeof(ack.checksum)
+    );
+    if (!LoRaManager::send((uint8_t*)&ack, sizeof(MeshPacket))) {
+        Serial.println("ACK transmission failed");
+    }
+}
+
 void PacketManager::begin() {
     Serial.println("Starting LoRa...");
     if (!LoRaManager::begin()) Serial.println("LoRa FAILED");
@@ -52,8 +68,14 @@ void PacketManager::begin() {
 
     Serial.println("Packet Manager Ready");
     if (RoleController::getRole() == ROLE_COLLECTOR) {
-        // Build one packet and retain it until the matching ACK arrives or
-        // the retry budget is exhausted. Retries reuse the same packet ID/data.
+        pinMode(ACTUATOR_PIN, OUTPUT);
+        digitalWrite(ACTUATOR_PIN, LOW);
+    }
+}
+
+void PacketManager::update() {
+    if (RoleController::getRole() == ROLE_COLLECTOR) {
+        // Retain one packet and retry the identical packet ID/payload.
         if (!pendingPacketReady && !waitingForAck &&
             millis() - lastSend > 5000) {
             pendingPacket = {};
@@ -87,11 +109,11 @@ void PacketManager::begin() {
             (long)(millis() - nextSendAttempt) >= 0) {
             if (LoRaManager::send(
                     (uint8_t*)&pendingPacket, sizeof(MeshPacket))) {
-                Serial.print("Packet sent; attempt ");
-                Serial.println(retryCount + 1);
                 waitingForAck = true;
                 waitingPacketID = pendingPacket.packetID;
                 ackTimeout = millis();
+                Serial.print("Packet sent; attempt ");
+                Serial.println(retryCount + 1);
             } else {
                 nextSendAttempt = millis() + 1000;
             }
@@ -122,7 +144,6 @@ void PacketManager::begin() {
         buffer, sizeof(MeshPacket) - sizeof(received->checksum)
     );
     if (calculated != received->checksum) return;
-
     if (received->payloadLength > MAX_PAYLOAD_SIZE) return;
     if (received->packetType < PACKET_SENSOR_DATA ||
         received->packetType > PACKET_ACK) return;
@@ -139,9 +160,7 @@ void PacketManager::begin() {
         }
 
         if (received->packetType == PACKET_ACTUATOR_COMMAND) {
-            if (received->payloadLength == 0 ||
-                received->payloadLength > MAX_PAYLOAD_SIZE) return;
-
+            if (received->payloadLength == 0) return;
             char cmd[MAX_PAYLOAD_SIZE + 1] = {};
             memcpy(cmd, received->payload, received->payloadLength);
 
@@ -156,52 +175,29 @@ void PacketManager::begin() {
         return;
     }
 
+    if (RoleController::getRole() != ROLE_SINK) return;
     if (received->packetType == PACKET_ACK) return;
 
     if (received->packetType == PACKET_SENSOR_DATA) {
-        // A retransmission of an already accepted packet must be ACKed again;
-        // otherwise a lost ACK causes the sender to retry until it gives up.
+        if (received->payloadLength != sizeof(float) * 2) return;
+
         if (isDuplicate(received->senderID, received->packetID)) {
-            MeshPacket ack = {};
-            ack.networkID = NETWORK_ID;
-            ack.packetType = PACKET_ACK;
-            ack.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
-            ack.packetID = received->packetID;
-            ack.checksum = calculateChecksum(
-                (const uint8_t*)&ack,
-                sizeof(MeshPacket) - sizeof(ack.checksum)
-            );
-            LoRaManager::send((uint8_t*)&ack, sizeof(MeshPacket));
+            sendAck(received->packetID);
             return;
         }
-        if (received->payloadLength != sizeof(float) * 2) return;
 
         float temp = 0.0f, humidity = 0.0f;
         memcpy(&temp, received->payload, sizeof(float));
         memcpy(&humidity, received->payload + sizeof(float), sizeof(float));
 
-        // Do not acknowledge data that the gateway queue did not accept.
         if (!GatewayQueue::enqueue(temp, humidity)) {
             Serial.println("Queue rejected packet; ACK withheld");
             return;
         }
+
         storePacket(received->senderID, received->packetID);
-
-        MeshPacket ack = {};
-        ack.networkID = NETWORK_ID;
-        ack.packetType = PACKET_ACK;
-        ack.senderID = (uint32_t)(ESP.getEfuseMac() >> 32);
-        ack.packetID = received->packetID;
-        ack.checksum = calculateChecksum(
-            (const uint8_t*)&ack,
-            sizeof(MeshPacket) - sizeof(ack.checksum)
-        );
-
-        if (LoRaManager::send((uint8_t*)&ack, sizeof(MeshPacket))) {
-            Serial.println("ACK Sent");
-        } else {
-            Serial.println("ACK transmission failed");
-        }
+        sendAck(received->packetID);
+        Serial.println("Sensor packet accepted and ACKed");
     }
 }
 
